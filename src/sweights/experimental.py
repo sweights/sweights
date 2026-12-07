@@ -138,7 +138,7 @@ class Cows:
             sample = np.atleast_1d(sample).astype(float)
         if sample_weight is not None:
             sample_weight = np.atleast_1d(sample_weight).astype(float)
-    
+
         spdfs = list(spdf) if isinstance(spdf, Sequence) else [spdf]
         bpdfs = list(bpdf) if isinstance(bpdf, Sequence) else [bpdf]
         self.pdfs = spdfs + bpdfs
@@ -207,13 +207,13 @@ class Cows:
             raise ValueError(msg)
 
         assert self.norm is not None
-        
+
         if summation is False:
             sample = None
 
         elif sample is not None and sample_pdf is None:
             sample_pdf = self.norm
-        
+
         self._wm = _compute_lower_w_matrix(
             self.pdfs,
             self.norm,
@@ -326,7 +326,16 @@ def _compute_lower_w_matrix(
     # only fill lower triangle
     for i in range(n):
         for j in range(i + 1):
-            w[i, j] = _compute_w_element(g[i], g[j], var, xedges, sample, integration_options, sample_weight=sample_weight, sample_pdf=sample_pdf,)
+            w[i, j] = _compute_w_element(
+                g[i],
+                g[j],
+                var,
+                xedges,
+                sample,
+                integration_options,
+                sample_weight=sample_weight,
+                sample_pdf=sample_pdf,
+            )
     return w
 
 
@@ -342,6 +351,7 @@ def _compute_w_element(
 ) -> np.float64:
     if sample is None:
         if xedges.ndim == 1:
+
             def fn(m: FloatArray) -> FloatArray:
                 return g1(m) * g2(m) / var(m)
 
@@ -377,7 +387,7 @@ def _compute_w_element(
             sample_pdf_x = varx
         else:
             sample_pdf_x = sample_pdf(sample)
-        
+
         integrand = g1x * g2x / (varx * sample_pdf_x)
 
         if sample_weight is None:
