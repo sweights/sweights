@@ -1,11 +1,10 @@
 """Implementation of the new v2 interface for COWs classes."""
-
+from typing import Union, Tuple, Optional, Sequence, List, Dict, Callable, cast
 from scipy.linalg import solve
 from scipy.stats import uniform
 from scipy.integrate import qmc_quad
 import numpy as np
 from numpy.typing import ArrayLike
-from typing import Union, Tuple, Optional, Sequence, List, Dict, Callable
 from .typing import Density, FloatArray, Range
 from .util import (
     pdf_from_histogram,
@@ -351,25 +350,24 @@ def _compute_w_element(
 ) -> np.float64:
     if sample is None:
         if xedges.ndim == 1:
-
-            def fn(m: FloatArray) -> FloatArray:
+            def fn_1d(m: FloatArray) -> FloatArray:
                 return g1(m) * g2(m) / var(m)
 
             result = np.float64(0)
             for x0, x1 in zip(xedges[:-1], xedges[1:]):
-                result += _quad_workaround(fn, float(x0), float(x1))
+                result += _quad_workaround(fn_1d, float(x0), float(x1))
         else:
             lows = xedges[:, 0].astype(float)
             highs = xedges[:, 1].astype(float)
 
-            def fn(x: FloatArray) -> FloatArray:
+            def fn_nd(x: FloatArray) -> FloatArray:
                 g1x = np.asarray(g1(x), dtype=float).reshape(-1)
                 g2x = np.asarray(g2(x), dtype=float).reshape(-1)
                 varx = np.asarray(var(x), dtype=float).reshape(-1)
-                return g1x * g2x / varx
+                return cast(FloatArray, g1x * g2x / varx)
 
             qmc_result = qmc_quad(
-                fn,
+                fn_nd,
                 lows,
                 highs,
                 n_estimates=int(integration_options.get("n_estimates", 8)),
