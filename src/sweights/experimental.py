@@ -1,10 +1,11 @@
 """Implementation of the new v2 interface for COWs classes."""
 
+from typing import Union, Tuple, Optional, Sequence, List, Dict, Callable, cast
 from scipy.linalg import solve
 from scipy.stats import uniform
+from scipy.integrate import qmc_quad
 import numpy as np
 from numpy.typing import ArrayLike
-from typing import Union, Tuple, Optional, Sequence, List, Dict, Callable
 from .typing import Density, FloatArray, Range
 from .util import (
     pdf_from_histogram,
@@ -44,7 +45,7 @@ class Cows:
     ``yields``.
     """
 
-    __slots__ = ("pdfs", "norm", "yields", "_wm", "_am", "_sig")
+    __slots__ = ("pdfs", "norm", "yields", "_wm", "_am", "_sig", "_integration_options")
 
     pdfs: List[Density]
     norm: Density
@@ -66,6 +67,9 @@ class Cows:
         bounds: Dict[Density, Dict[str, Range]] = {},
         starts: Dict[Density, Dict[str, float]] = {},
         validation: FitValidation = FitValidation.GOF,
+        integration_options: Optional[Dict[str, float]] = None,
+        sample_weight: Optional[ArrayLike] = None,
+        sample_pdf: Optional[Density] = None,
     ):
         """
         Initialize.
@@ -132,11 +136,14 @@ class Cows:
         """
         if sample is not None:
             sample = np.atleast_1d(sample).astype(float)
+        if sample_weight is not None:
+            sample_weight = np.atleast_1d(sample_weight).astype(float)
 
         spdfs = list(spdf) if isinstance(spdf, Sequence) else [spdf]
         bpdfs = list(bpdf) if isinstance(bpdf, Sequence) else [bpdf]
         self.pdfs = spdfs + bpdfs
         self._sig = len(spdfs)
+        self._integration_options = integration_options or {}
 
         if isinstance(norm, Sequence):
             xedges, self.norm = _process_histogram_argument(norm, range)
@@ -186,7 +193,7 @@ class Cows:
                 yields_sum = sum(yields, 0.0)
 
                 def fn(x: FloatArray) -> FloatArray:
-                    r = np.zeros_like(x)
+                    r = np.zeros_like(self.pdfs[0](x), dtype=float)
                     for a, pdf in zip(yields, self.pdfs):
                         r += (a / yields_sum) * pdf(x)
                     return r
@@ -203,7 +210,19 @@ class Cows:
 
         if summation is False:
             sample = None
-        self._wm = _compute_lower_w_matrix(self.pdfs, self.norm, xedges, sample)
+
+        elif sample is not None and sample_pdf is None:
+            sample_pdf = self.norm
+
+        self._wm = _compute_lower_w_matrix(
+            self.pdfs,
+            self.norm,
+            xedges,
+            sample,
+            self._integration_options,
+            sample_weight=sample_weight,
+            sample_pdf=sample_pdf,
+        )
 
         # invert W matrix to get A matrix using an algorithm
         # optimized for positive definite matrices
@@ -263,8 +282,8 @@ class Cows:
 
     def _component(self, idx: int, x: FloatArray) -> FloatArray:
         assert -1 <= idx < len(self)
-        w = np.zeros_like(x)
-        nx = self.norm(x)
+        nx = np.asarray(self.norm(x), dtype=float)
+        w = np.zeros_like(nx, dtype=float)
         nx[nx == 0] = np.nan
         irange = range(self._sig) if idx < 0 else range(idx, idx + 1)
         for i in irange:
@@ -298,13 +317,25 @@ def _compute_lower_w_matrix(
     var: Density,
     xedges: FloatArray,
     sample: Optional[FloatArray],
+    integration_options: Dict[str, float],
+    sample_weight: Optional[FloatArray] = None,
+    sample_pdf: Optional[Density] = None,
 ) -> FloatArray:
     n = len(g)
     w = np.zeros((n, n))
     # only fill lower triangle
     for i in range(n):
         for j in range(i + 1):
-            w[i, j] = _compute_w_element(g[i], g[j], var, xedges, sample)
+            w[i, j] = _compute_w_element(
+                g[i],
+                g[j],
+                var,
+                xedges,
+                sample,
+                integration_options,
+                sample_weight=sample_weight,
+                sample_pdf=sample_pdf,
+            )
     return w
 
 
@@ -314,21 +345,57 @@ def _compute_w_element(
     var: Density,
     xedges: FloatArray,
     sample: Optional[FloatArray],
+    integration_options: Dict[str, float],
+    sample_weight: Optional[FloatArray] = None,
+    sample_pdf: Optional[Density] = None,
 ) -> np.float64:
     if sample is None:
+        if xedges.ndim == 1:
 
-        def fn(m: FloatArray) -> FloatArray:
-            return g1(m) * g2(m) / var(m)
+            def fn_1d(m: FloatArray) -> FloatArray:
+                return g1(m) * g2(m) / var(m)
 
-        result = np.float64(0)
-        for x0, x1 in zip(xedges[:-1], xedges[1:]):
-            result += _quad_workaround(fn, float(x0), float(x1))
+            result = np.float64(0)
+            for x0, x1 in zip(xedges[:-1], xedges[1:]):
+                result += _quad_workaround(fn_1d, float(x0), float(x1))
+        else:
+            lows = xedges[:, 0].astype(float)
+            highs = xedges[:, 1].astype(float)
+
+            def fn_nd(x: FloatArray) -> FloatArray:
+                g1x = np.asarray(g1(x), dtype=float).reshape(-1)
+                g2x = np.asarray(g2(x), dtype=float).reshape(-1)
+                varx = np.asarray(var(x), dtype=float).reshape(-1)
+                return cast(FloatArray, g1x * g2x / varx)
+
+            qmc_result = qmc_quad(
+                fn_nd,
+                lows,
+                highs,
+                n_estimates=int(integration_options.get("n_estimates", 8)),
+                n_points=int(integration_options.get("n_points", 65536)),
+            )
+
+            result = np.float64(qmc_result.integral)
 
     else:
         g1x = g1(sample)
         g2x = g2(sample)
         varx = var(sample)
-        result = np.mean(g1x * g2x * varx**-2, dtype=np.float64)
+
+        if sample_pdf is None:
+            sample_pdf_x = varx
+        else:
+            sample_pdf_x = sample_pdf(sample)
+
+        integrand = g1x * g2x / (varx * sample_pdf_x)
+
+        if sample_weight is None:
+            result = np.mean(integrand, dtype=np.float64)
+
+        else:
+            sample_weight = np.asarray(sample_weight, dtype=float)
+            result = np.sum(sample_weight * integrand) / np.sum(sample_weight)
 
     return result
 
