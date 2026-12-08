@@ -1,4 +1,5 @@
 """Implementation of the new v2 interface for COWs classes."""
+
 from typing import Union, Tuple, Optional, Sequence, List, Dict, Callable, cast
 from scipy.linalg import solve
 from scipy.stats import uniform
@@ -350,6 +351,7 @@ def _compute_w_element(
 ) -> np.float64:
     if sample is None:
         if xedges.ndim == 1:
+
             def fn_1d(m: FloatArray) -> FloatArray:
                 return g1(m) * g2(m) / var(m)
 
